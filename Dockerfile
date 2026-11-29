@@ -1,11 +1,21 @@
-FROM mcr.microsoft.com/playwright/python:v1.65.2-noble@sha256:38dd67fc654b56b3cba611e4c8eb71cd33750e1cd29eea2a5dc00b484817a75f
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 VAULT_DATA=/data
+FROM mcr.m.daocloud.io/playwright/python:v1.65.2-noble@sha256:38dd67fc654b56b3cba611e4c8eb71cd33750e1cd29eea2a5dc00b484817a75f
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 VAULT_DATA=/data \
+    PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+RUN set -eux; \
+    for f in /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list; do \
+      [ -f "$f" ] || continue; \
+      sed -i -E \
+        -e 's|https?://ports\.ubuntu\.com/ubuntu-ports|http://mirrors.tencentyun.com/ubuntu|g' \
+        -e 's|https?://[^/ ]*ubuntu\.com/ubuntu|http://mirrors.tencentyun.com/ubuntu|g' \
+        "$f"; \
+    done; \
+    apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
 COPY app ./app
+COPY browser-extension ./browser-extension
 RUN mkdir -p /data && chown pwuser:pwuser /data
 USER pwuser
 EXPOSE 8765

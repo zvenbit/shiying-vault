@@ -17,7 +17,7 @@ SOURCE_FILES = (
     'app/__init__.py', 'app/main.py', 'app/config.py', 'app/db.py',
     'app/security.py', 'app/network.py', 'app/browser.py', 'app/collector.py',
     'app/parser.py', 'app/storage.py', 'app/worker.py',
-    'app/static/app.js', 'app/static/content.js', 'app/static/gallery.js',
+    'app/static/app.js', 'app/static/content.js', 'app/static/gallery.js', 'app/static/local-client.js',
     'app/static/base.css', 'app/static/style.css', 'app/static/index.html',
     'app/static/logo.svg', 'app/static/vendor/markdown-it.min.js',
     'app/static/vendor/markdown-it-source.json',
@@ -29,6 +29,12 @@ SOURCE_FILES = (
     'scripts/check_release.py', 'scripts/audit_dependencies.py',
     'deploy/PLAYWRIGHT-LICENSE', 'deploy/seccomp_profile.json',
     'deploy/nginx.conf.example',
+    'browser-extension/manifest.json', 'browser-extension/popup.html',
+    'browser-extension/popup.js', 'browser-extension/service-worker.js',
+    'browser-extension/storage.js', 'browser-extension/collector.js',
+    'browser-extension/app-bridge.js', 'browser-extension/douyin-content.js',
+    'browser-extension/douyin-hook.js', 'browser-extension/offscreen.html',
+    'browser-extension/offscreen.js', 'browser-extension/README.md',
 )
 OPTIONAL_FILES = ('NOTICE', 'NOTICE.txt')
 

@@ -75,6 +75,7 @@
 				"capset",
 				"chdir",
 				"chmod",
+				"chroot",
 				"chown",
 				"chown32",
 				"clock_adjtime",
@@ -687,20 +688,6 @@
 			"includes": {
 				"caps": [
 					"CAP_SYS_BOOT"
-				]
-			},
-			"excludes": {}
-		},
-		{
-			"names": [
-				"chroot"
-			],
-			"action": "SCMP_ACT_ALLOW",
-			"args": [],
-			"comment": "",
-			"includes": {
-				"caps": [
-					"CAP_SYS_CHROOT"
 				]
 			},
 			"excludes": {}

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>连接拾映</title>
+  <style>
+    :root{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#213c34;background:#fbfcf8}
+    body{width:330px;margin:0;padding:20px;box-sizing:border-box}
+    h1{font-size:18px;margin:0 0 8px}p{font-size:13px;line-height:1.65;color:#607068;margin:8px 0}
+    button{width:100%;border:0;border-radius:10px;background:#285744;color:white;padding:12px 14px;font-size:14px;font-weight:650;cursor:pointer;margin-top:14px}
+    button:disabled{opacity:.55;cursor:wait}.status{min-height:20px;color:#285744}.privacy{border-top:1px solid #e4e8df;padding-top:10px;margin-top:14px;font-size:12px}
+  </style>
+</head>
+<body>
+  <h1>拾映本地采集</h1>
+  <p>在拾映网页打开时，点击下方按钮授权当前站点。扩展会使用这个浏览器已有的抖音登录状态。</p>
+  <button id="connect">授权此拾映站点</button>
+  <p id="status" class="status" role="status"></p>
+  <p class="privacy">抖音登录状态不会复制或上传。采集文件保存在本机浏览器下载目录，拾映服务器不会接收媒体文件。</p>
+  <script src="popup.js"></script>
+</body>
+</html>

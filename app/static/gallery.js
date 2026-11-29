@@ -3,10 +3,12 @@ const VaultGallery=(()=>{
  const $=selector=>document.querySelector(selector);
  let files=[],index=0,origin=null;
  const viewer=$('#image-viewer');
+ const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const src=file=>/^https:\/\//i.test(file?.url||'')?file.url:'';
  function markup(images,compact=false){
   if(!images.length)return '';
-  const thumbs=images.map((f,i)=>`<button type="button" class="gallery-thumb" data-gallery-index="${i}" aria-label="${compact?'放大':'查看'}第 ${i+1} 张图片"><img src="/api/files/${f.id}" alt="配图 ${i+1}" loading="lazy"></button>`).join('');
-  return `<section class="image-gallery ${compact?'gallery-compact':''}" aria-label="作品图集"><div class="gallery-heading"><strong>配图 · ${images.length} 张</strong>${compact?'':'<span class="gallery-index"></span>'}</div>${compact?'':`<button type="button" class="gallery-hero" data-preview-image="${images[0].id}" aria-label="放大当前图片"><img class="gallery-image" src="/api/files/${images[0].id}" alt="配图 1"></button><div class="gallery-controls"><button type="button" class="button secondary small gallery-previous" data-gallery-step="-1">上一张</button><span class="muted">点击图片放大</span><button type="button" class="button secondary small gallery-next" data-gallery-step="1">下一张</button><a class="text-button gallery-download" href="/api/files/${images[0].id}?download=true" download>下载原图 ↓</a></div>`}<div class="gallery-thumbnails">${thumbs}</div></section>`;
+  const thumbs=images.map((f,i)=>`<button type="button" class="gallery-thumb" data-gallery-index="${i}" aria-label="${compact?'放大':'查看'}第 ${i+1} 张图片"><img src="${esc(src(f))}" alt="配图 ${i+1}" loading="lazy"></button>`).join('');
+  return `<section class="image-gallery ${compact?'gallery-compact':''}" aria-label="作品图集"><div class="gallery-heading"><strong>配图 · ${images.length} 张</strong>${compact?'':'<span class="gallery-index"></span>'}</div>${compact?'':`<button type="button" class="gallery-hero" data-preview-image="${esc(images[0].id)}" aria-label="放大当前图片"><img class="gallery-image" src="${esc(src(images[0]))}" alt="配图 1"></button><div class="gallery-controls"><button type="button" class="button secondary small gallery-previous" data-gallery-step="-1">上一张</button><span class="muted">点击图片放大</span><button type="button" class="button secondary small gallery-next" data-gallery-step="1">下一张</button><button type="button" class="text-button gallery-download" data-local-file="${esc(images[0].id)}">显示本机原图 ↗</button></div>`}<div class="gallery-thumbnails">${thumbs}</div></section>`;
  }
  function mount(images){files=images;index=0;paint();}
  function paint(){
@@ -14,18 +16,18 @@ const VaultGallery=(()=>{
   const file=files[index], gallery=$('#modal .image-gallery');
   if(gallery){
    const img=gallery.querySelector('.gallery-image');
-   if(img){img.src=`/api/files/${file.id}`;img.alt=`配图 ${index+1}`;gallery.querySelector('.gallery-hero').dataset.previewImage=file.id;}
+   if(img){img.src=src(file);img.alt=`配图 ${index+1}`;gallery.querySelector('.gallery-hero').dataset.previewImage=file.id;}
    const count=gallery.querySelector('.gallery-index');if(count)count.textContent=`${index+1} / ${files.length}`;
    const previous=gallery.querySelector('.gallery-previous'),next=gallery.querySelector('.gallery-next');
    if(previous)previous.disabled=index===0;if(next)next.disabled=index===files.length-1;
-   const download=gallery.querySelector('.gallery-download');if(download)download.href=`/api/files/${file.id}?download=true`;
+   const download=gallery.querySelector('.gallery-download');if(download)download.dataset.localFile=file.id;
    gallery.querySelectorAll('.gallery-thumb').forEach((el,i)=>{el.classList.toggle('selected',i===index);el.setAttribute('aria-current',String(i===index));});
   }
   if(viewer.open){
-   $('#viewer-image').src=`/api/files/${file.id}`;$('#viewer-image').alt=`配图 ${index+1}`;
+   $('#viewer-image').src=src(file);$('#viewer-image').alt=`配图 ${index+1}`;
    $('#viewer-index').textContent=`${index+1} / ${files.length}`;
    $('#viewer-previous').disabled=index===0;$('#viewer-next').disabled=index===files.length-1;
-   $('#viewer-download').href=`/api/files/${file.id}?download=true`;
+   $('#viewer-download').dataset.localFile=file.id;
    $('#image-stage').scrollTop=0;$('#image-stage').scrollLeft=0;
   }
  }

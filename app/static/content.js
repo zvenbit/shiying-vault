@@ -26,9 +26,9 @@
   }
   md.renderer.rules.image=(tokens,index)=>{
    const token=tokens[index], file=imageFile(token.attrGet('src')||'');
-   if(!file||!/^[a-f\d]{32}$/i.test(file.id))return '<span class="missing-image">［此配图尚未保存］</span>';
+   if(!file||!file.id||!/^https:\/\//i.test(file.url||''))return '<span class="missing-image">［此配图尚未保存］</span>';
    const number=images.indexOf(file)+1, alt=token.content||`配图 ${number}`;
-   return `<button type="button" class="article-image" data-preview-image="${file.id}" aria-label="放大配图 ${number}"><img src="/api/files/${file.id}" alt="${escape(alt)}" loading="lazy"></button>`;
+   return `<button type="button" class="article-image" data-preview-image="${file.id}" aria-label="放大配图 ${number}"><img src="${escape(file.url)}" alt="${escape(alt)}" loading="lazy"></button>`;
   };
   const tokens=md.parse(source,{});
   function safeLinks(list){
