@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "拾映本地采集",
-  "version": "1.0.0",
+  "version": "1.1.2",
   "description": "让拾映网页通过当前浏览器访问抖音，并将采集文件保存到本机。",
   "minimum_chrome_version": "111",
   "permissions": ["activeTab", "offscreen", "scripting", "storage"],

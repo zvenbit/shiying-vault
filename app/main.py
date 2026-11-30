@@ -34,6 +34,10 @@ async def lifespan(app):
     yield
 
 
+app = FastAPI(title='拾映 · 抖音内容库', version='1.0.0', lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url=None)
+
+
 @app.middleware('http')
 async def protect(request: Request, call_next):
     def secure(response):

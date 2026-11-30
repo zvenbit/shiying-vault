@@ -8,7 +8,7 @@ const kinds = {video:'视频',image:'图文',article:'文章',unknown:'待识别
 const states = {queued:['排队中','working'],discovering:['正在读取','working'],downloading:['保存中','working'],completed:['已完成','ok'],partial:['部分完成','warn'],failed:['获取失败','error'],interrupted:['已暂停，可重试','warn'],cancelled:['已取消','']};
 const active = new Set(['queued','discovering','downloading']);
 let user = null, jobs = [], library = [], view = 'home', filter = 'all', refreshing = false;
-let toastTimer = null, modalMode = '', selectedJob = null, extensionConnected = false;
+let toastTimer = null, modalMode = '', selectedJob = null, extensionConnected = false, extensionInfo = null;
 let itemReturn = null, itemSequence = null, taskItems = [], modalRevision = 0;
 
 function bytes(n) {if (!n) return '0 B'; const i = Math.min(3,Math.floor(Math.log(n)/Math.log(1024))); return `${(n/1024**i).toFixed(i ? 1 : 0)} ${['B','KB','MB','GB'][i]}`;}
@@ -26,8 +26,14 @@ async function api(path,method='GET',data) {
  if (!response.ok) {if(response.status===401 && path!=='/login') showAuth(); const detail=typeof result.detail==='string'?result.detail:'输入内容不符合要求，请检查后重试'; const error=new Error(detail); error.status=response.status; throw error;}
  return result;
 }
-function localRequest(operation,data={}) {
+function supportsZip(info) {return Boolean(info?.features?.includes('post_zip_v1'));}
+async function localRequest(operation,data={}) {
  if(!window.SHIYING_LOCAL)throw new Error('拾映本地扩展尚未加载，请刷新页面。');
+ if(operation==='CREATE_JOB'||operation==='RETRY_JOB') {
+  const info=await window.SHIYING_LOCAL.request('PING');
+  if(!supportsZip(info))throw new Error('当前扩展版本不支持新版 ZIP 采集。请下载最新版，覆盖原扩展文件夹后重新加载，再刷新拾映页面。');
+  if(operation==='RETRY_JOB'&&!info.features?.includes('fixed_retry_targets_v1'))throw new Error('请先更新并重新加载 v1.1.2 或更新的扩展，再重试。新版只补齐原任务未完成的作品，不会获取其他作品。');
+ }
  return window.SHIYING_LOCAL.request(operation,data);
 }
 function showAuth() {VaultGallery.clear();user=null; $('#auth').hidden=false; $('#shell').hidden=true; if($('#modal').open) $('#modal').close();}
@@ -38,9 +44,9 @@ function updateStats() {
  $('#library-count').textContent=library.length; $('#stat-items').textContent=library.length;
  $('#stat-active').textContent=jobs.filter(j=>active.has(j.status)).length; $('#stat-size').textContent=bytes(totalBytes);
  $('#storage-percent').textContent='本机'; $('#storage-text').textContent='文件保存在此浏览器的下载目录';
- $('#connection-label').textContent=extensionConnected?'本机扩展已连接':'需要安装本机扩展'; $('#connection-dot').classList.toggle('connected',extensionConnected);
+ $('#connection-label').textContent=extensionConnected?(supportsZip(extensionInfo)?`本机扩展 v${extensionInfo.version}`:'扩展需要更新'):'需要安装本机扩展'; $('#connection-dot').classList.toggle('connected',extensionConnected&&supportsZip(extensionInfo));
  $('#connection-description').textContent=extensionConnected
-  ?'已连接。抖音页面、采集任务和下载文件由本机浏览器处理；拾映服务器不接收抖音登录信息或媒体文件。'
+  ?(supportsZip(extensionInfo)?`已连接 v${extensionInfo.version}，每篇作品在本机打包成一个 ZIP。`:'当前扩展未提供新版 ZIP 功能。请下载最新版，覆盖当前加载的扩展文件夹，在扩展管理页重新加载，再刷新此页面。')
   :'安装一次拾映浏览器扩展，并从扩展菜单授权当前站点。抖音登录状态由本机浏览器管理。';
 }
 function setView(next) {
@@ -64,15 +70,18 @@ function renderLibrary() {
  const items=library.filter(i=>(filter==='all'||i.kind===filter) && `${i.title} ${i.author}`.toLowerCase().includes(query));
  $('#library-grid').innerHTML=items.length?items.map(item=>{
   const cover=item.files.find(f=>f.mime.startsWith('image/'));
-  return `<button class="content-card" data-item="${item.id}"><div class="card-cover">${cover?.url?`<img loading="lazy" src="${esc(cover.url)}" alt="${esc(item.title.slice(0,40))}">`:icon(item.kind==='article'?'article':item.kind==='image'?'image':'video')}<span class="badge">${kinds[item.kind]||'内容'}${item.status==='failed'?' · 部分文件':''}</span></div><div class="card-info"><h3>${esc(item.title)}</h3><p><span>${esc(item.author||'作者信息未提供')}</span><span>${item.files.length} 个文件</span></p></div></button>`;
+  const coverUrl=cover?.url||item.metadata.cover_preview||item.metadata.preview_urls?.[0]||'';
+  const isZip=item.files.some(file=>file.mime==='application/zip'||file.name.toLowerCase().endsWith('.zip'));
+  const count=isZip?`${item.metadata.archive_files?.length||1} 项素材 · ZIP`:`${item.files.length} 个文件`;
+  return `<button class="content-card" data-item="${item.id}"><div class="card-cover">${coverUrl?`<img loading="lazy" src="${esc(coverUrl)}" alt="${esc(item.title.slice(0,40))}">`:icon(item.kind==='article'?'article':item.kind==='image'?'image':'video')}<span class="badge">${kinds[item.kind]||'内容'}${item.status==='failed'?' · 部分文件':''}</span></div><div class="card-info"><h3>${esc(item.title)}</h3><p><span>${esc(item.author||'作者信息未提供')}</span><span>${count}</span></p></div></button>`;
  }).join(''):empty(query||filter!=='all'?'没有找到匹配的内容':'你的内容库，等第一份收藏',query||filter!=='all'?'换个关键词或内容类型试试。':'采集完成后，视频、音频、图片和文章会出现在这里。');
 }
 async function refresh() {
  if(!user||refreshing) return; refreshing=true;
  try {
   user=await api('/me');
-  try {extensionConnected=Boolean((await localRequest('PING')).connected);}
-  catch {extensionConnected=false;}
+  try {extensionInfo=await localRequest('PING');extensionConnected=Boolean(extensionInfo.connected);}
+  catch {extensionConnected=false;extensionInfo=null;}
   if(extensionConnected) {
    const result=await Promise.all([localRequest('LIST_JOBS'),localRequest('LIST_LIBRARY')]);
    [jobs,library]=result;
@@ -95,7 +104,8 @@ async function showJob(id,open=true) {
  if(revision!==modalRevision || !open && (modalMode!=='job'||selectedJob!==id))return;
  selectedJob=id;
  taskItems=job.items;
- const content=`<p class="muted">${esc(job.url)}</p><div class="job-meta">${badge(job.status)}<span class="muted">${esc(job.message)}</span></div>${job.warnings.map(w=>`<p class="modal-warning">${esc(w)}</p>`).join('')}<div class="task-items">${job.items.length?job.items.map(taskItem).join(''):`<p class="muted">${job.filtered?'没有新作品，已有内容可在「我的内容库」查看。':active.has(job.status)?'正在等待作品列表；尚未保存文件。':'本次没有保存作品。'}</p>`}</div>`;
+ const permissionHint=job.permissionOrigins?.length?`<p class="modal-warning">先打开浏览器工具栏中的拾映扩展，点击“授权 ZIP 媒体域名”，再回到这里重试。所需域名：${esc(job.permissionOrigins.map(value=>value.replace(/^https:\/\//,'').replace(/\/\*$/,'')).join('、'))}</p>`:'';
+ const content=`<p class="muted">${esc(job.url)}</p><div class="job-meta">${badge(job.status)}<span class="muted">${esc(job.message)}</span></div>${permissionHint}${job.warnings.map(w=>`<p class="modal-warning">${esc(w)}</p>`).join('')}<div class="task-items">${job.items.length?job.items.map(taskItem).join(''):`<p class="muted">${job.filtered?'没有新作品，已有内容可在「我的内容库」查看。':active.has(job.status)?'正在等待作品列表；尚未保存文件。':'本次没有保存作品。'}</p>`}</div>`;
  if(open) openModal('采集任务详情',content,'job');
  else {
   const scrollTop=$('#modal').scrollTop, focusedItem=document.activeElement?.dataset.item;
@@ -146,17 +156,20 @@ async function showItem(id,navigation=null) {
  itemSequence={...sequence,index:sequence.items.findIndex(i=>i.id===id)};
  const video=item.files.find(f=>f.mime.startsWith('video/'));
  const audio=item.files.find(f=>f.mime.startsWith('audio/'));
- const images=item.files.filter(f=>f.mime.startsWith('image/')).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+ const savedImages=item.files.filter(f=>f.mime.startsWith('image/')).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+ const images=savedImages.length?savedImages:(item.metadata.preview_urls||[]).map((url,index)=>({id:`preview-${index+1}`,name:`image_${String(index+1).padStart(3,'0')}.jpg`,url,localId:''}));
  const article=item.kind==='article';
+ const isZip=item.files.some(file=>file.mime==='application/zip'||file.name.toLowerCase().endsWith('.zip'));
  const original=/^https:\/\/www\.douyin\.com\/(video|note|article)\/\d+$/.test(item.metadata.url||'')?`<a class="text-button" href="${esc(item.metadata.url)}" target="_blank" rel="noopener noreferrer">查看原作品 ${icon('out')}</a>`:'';
  const heading=VaultContent.title(item.title);
  const pagination=`<div class="content-pagination" role="group" aria-label="同一任务内容切换"><button type="button" id="previous-item" class="button secondary small" aria-keyshortcuts="ArrowLeft" title="上一个（←）" ${itemSequence.index===0?'disabled':''}>上一个</button><span class="item-position" aria-live="polite">${itemSequence.index+1} / ${itemSequence.items.length}</span><button type="button" id="next-item" class="button secondary small" aria-keyshortcuts="ArrowRight" title="下一个（→）" ${itemSequence.index===itemSequence.items.length-1?'disabled':''}>下一个</button></div>`;
  const toolbar=`<div class="content-actions">${previous?'<button type="button" id="back-to-task" class="button secondary small" aria-keyshortcuts="Escape" title="返回任务详情（Esc）">← 返回任务详情</button>':''}${pagination}<button type="button" id="copy-content" class="button secondary small" disabled>一键复制内容</button><small class="content-shortcuts">← / → 切换内容 · Esc ${previous?'返回任务详情':'关闭详情'}</small></div>`;
  const videoUrl=item.metadata.video_preview||video?.url||'';
  const audioUrl=item.metadata.audio_preview||audio?.url||'';
+ const archiveInfo=item.metadata.archive_files?.length?`<details class="archive-contents"><summary>ZIP 内含 ${item.metadata.archive_files.length} 项</summary><ul>${item.metadata.archive_files.map(name=>`<li>${esc(name)}</li>`).join('')}</ul></details>`:'';
  const media=videoUrl?`<video class="media-preview" src="${esc(videoUrl)}" controls preload="metadata"></video>`:!article?VaultGallery.markup(images):'';
  const body=article?'<article class="article-body" id="content-text" aria-label="文章正文">正在读取正文…</article>':'<div class="caption-preview" id="content-text">正在读取文案…</div>';
- openModal(heading,`<p class="muted">${esc(item.author)} · ${kinds[item.kind]||'内容'} · ${item.files.length} 个文件</p>${toolbar}${item.error?`<p class="modal-warning">${esc(item.error)}</p>`:''}${media}${audioUrl?`<audio class="wide" src="${esc(audioUrl)}" controls preload="metadata"></audio>`:''}${body}${article?VaultGallery.markup(images,true):''}${original}<div class="item-files">${item.files.map(f=>`<button type="button" class="file-link" data-local-file="${esc(f.id)}"><span>${esc(f.name)}</span><small>${bytes(f.size)} · 显示本机文件 ↗</small></button>`).join('')}</div>`,'item');
+ openModal(heading,`<p class="muted">${esc(item.author)} · ${kinds[item.kind]||'内容'} · ${isZip?`${item.files.length} 个 ZIP`:`${item.files.length} 个文件`}</p>${toolbar}${item.error?`<p class="modal-warning">${esc(item.error)}</p>`:''}${archiveInfo}${media}${audioUrl?`<audio class="wide" src="${esc(audioUrl)}" controls preload="metadata"></audio>`:''}${body}${article?VaultGallery.markup(images,true):''}${original}<div class="item-files">${item.files.map(f=>`<button type="button" class="file-link" data-local-file="${esc(f.id)}"><span>${esc(f.name)}</span><small>${bytes(f.size)} · 显示本机${f.mime==='application/zip'?' ZIP':'文件'} ↗</small></button>`).join('')}</div>`,'item');
  VaultGallery.mount(images);
  const back=$('#back-to-task');
  if(back)back.addEventListener('click',returnToTask);
@@ -201,9 +214,9 @@ async function downloadJob(id,button) {
 async function loadMembers() {try {const members=await api('/users');$('#member-list').innerHTML=members.map(m=>`<div class="member-row"><span>${esc(m.username)}</span><span class="badge">${m.role==='admin'?'管理员':'成员'}</span></div>`).join('');}catch(e){toast(e.message,true);}}
 
 async function startLogin() {
- try {await localRequest('PING');await localRequest('OPEN_DOUYIN');toast('已打开本机抖音。登录后回到拾映开始采集。');}
+ try {const info=await localRequest('PING');if(!supportsZip(info))throw new Error('extension upgrade required');await localRequest('OPEN_DOUYIN');toast('已打开本机抖音。登录后回到拾映开始采集。');}
  catch {
-  openModal('安装拾映浏览器扩展',`<ol class="install-steps"><li><a href="/extension.zip" download>下载浏览器扩展</a>并解压到本机。</li><li>打开 <code>chrome://extensions</code>（Edge 使用 <code>edge://extensions</code>），开启「开发者模式」，选择「加载已解压的扩展程序」。</li><li>回到此页，点击浏览器工具栏的拾映扩展图标，授权当前拾映站点、抖音网页和下载权限，再刷新此页。</li><li>用同一个浏览器打开抖音并登录。之后采集任务和文件都会保存在本机。</li></ol><p class="help-text">扩展不读取 Cookie、不上传抖音登录信息或媒体文件。服务器只处理拾映账号和成员管理。</p>`,'install');
+  openModal('安装或更新拾映浏览器扩展',`<ol class="install-steps"><li><a href="/extension.zip" download>下载最新版浏览器扩展</a>并解压。已安装的用户请将文件覆盖到当前加载的扩展文件夹。</li><li>打开 <code>chrome://extensions</code>（Edge 使用 <code>edge://extensions</code>），已安装的用户点击拾映的「重新加载」；首次安装则开启「开发者模式」，选择「加载已解压的扩展程序」。</li><li>回到此页，点击浏览器工具栏的拾映扩展图标，按需授权当前拾映站点、抖音网页和下载权限，再刷新此页。页面应显示版本号及 ZIP 功能。</li><li>用同一个浏览器打开抖音并登录。之后采集任务和文件都会保存在本机。</li></ol><p class="help-text">扩展不读取 Cookie、不上传抖音登录信息或媒体文件。服务器只处理拾映账号和成员管理。</p>`,'install');
  }
 }
 

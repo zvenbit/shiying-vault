@@ -8,7 +8,8 @@ const VaultGallery=(()=>{
  function markup(images,compact=false){
   if(!images.length)return '';
   const thumbs=images.map((f,i)=>`<button type="button" class="gallery-thumb" data-gallery-index="${i}" aria-label="${compact?'放大':'查看'}第 ${i+1} 张图片"><img src="${esc(src(f))}" alt="配图 ${i+1}" loading="lazy"></button>`).join('');
-  return `<section class="image-gallery ${compact?'gallery-compact':''}" aria-label="作品图集"><div class="gallery-heading"><strong>配图 · ${images.length} 张</strong>${compact?'':'<span class="gallery-index"></span>'}</div>${compact?'':`<button type="button" class="gallery-hero" data-preview-image="${esc(images[0].id)}" aria-label="放大当前图片"><img class="gallery-image" src="${esc(src(images[0]))}" alt="配图 1"></button><div class="gallery-controls"><button type="button" class="button secondary small gallery-previous" data-gallery-step="-1">上一张</button><span class="muted">点击图片放大</span><button type="button" class="button secondary small gallery-next" data-gallery-step="1">下一张</button><button type="button" class="text-button gallery-download" data-local-file="${esc(images[0].id)}">显示本机原图 ↗</button></div>`}<div class="gallery-thumbnails">${thumbs}</div></section>`;
+  const localId=images[0].localId||images[0].downloadId&&images[0].id||'';
+  return `<section class="image-gallery ${compact?'gallery-compact':''}" aria-label="作品图集"><div class="gallery-heading"><strong>配图 · ${images.length} 张</strong>${compact?'':'<span class="gallery-index"></span>'}</div>${compact?'':`<button type="button" class="gallery-hero" data-preview-image="${esc(images[0].id)}" aria-label="放大当前图片"><img class="gallery-image" src="${esc(src(images[0]))}" alt="配图 1"></button><div class="gallery-controls"><button type="button" class="button secondary small gallery-previous" data-gallery-step="-1">上一张</button><span class="muted">点击图片放大</span><button type="button" class="button secondary small gallery-next" data-gallery-step="1">下一张</button><button type="button" class="text-button gallery-download" data-local-file="${esc(localId)}" ${localId?'':'hidden'}>显示本机原图 ↗</button></div>`}<div class="gallery-thumbnails">${thumbs}</div></section>`;
  }
  function mount(images){files=images;index=0;paint();}
  function paint(){
@@ -20,14 +21,15 @@ const VaultGallery=(()=>{
    const count=gallery.querySelector('.gallery-index');if(count)count.textContent=`${index+1} / ${files.length}`;
    const previous=gallery.querySelector('.gallery-previous'),next=gallery.querySelector('.gallery-next');
    if(previous)previous.disabled=index===0;if(next)next.disabled=index===files.length-1;
-   const download=gallery.querySelector('.gallery-download');if(download)download.dataset.localFile=file.id;
+   const download=gallery.querySelector('.gallery-download');if(download){const localId=file.localId||file.downloadId&&file.id||'';if(localId)download.dataset.localFile=localId;else download.removeAttribute('data-local-file');download.hidden=!localId;}
    gallery.querySelectorAll('.gallery-thumb').forEach((el,i)=>{el.classList.toggle('selected',i===index);el.setAttribute('aria-current',String(i===index));});
   }
   if(viewer.open){
    $('#viewer-image').src=src(file);$('#viewer-image').alt=`配图 ${index+1}`;
    $('#viewer-index').textContent=`${index+1} / ${files.length}`;
    $('#viewer-previous').disabled=index===0;$('#viewer-next').disabled=index===files.length-1;
-   $('#viewer-download').dataset.localFile=file.id;
+   const localId=file.localId||file.downloadId&&file.id||'';
+   if(localId)$('#viewer-download').dataset.localFile=localId;else $('#viewer-download').removeAttribute('data-local-file');
    $('#image-stage').scrollTop=0;$('#image-stage').scrollLeft=0;
   }
  }

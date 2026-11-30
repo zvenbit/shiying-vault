@@ -1,6 +1,7 @@
 'use strict';
 
 const $ = selector => document.querySelector(selector);
+$('#extension-version').textContent = `版本 ${chrome.runtime.getManifest().version} · 每篇作品一个 ZIP`;
 const douyinOrigins = [
   'https://www.douyin.com/*',
   'https://v.douyin.com/*',
@@ -8,6 +9,31 @@ const douyinOrigins = [
   'https://www.iesdouyin.com/*',
   'https://iesdouyin.com/*'
 ];
+
+async function showZipPermission() {
+  const section = $('#zip-permission');
+  try {
+    const result = await chrome.runtime.sendMessage({type: 'GET_ZIP_PERMISSION_ORIGINS'});
+    section.hidden = !result?.origins?.length;
+    section.dataset.origins = JSON.stringify(result?.origins || []);
+    $('#zip-domains').textContent = (result?.origins || []).map(origin => new URL(origin).hostname).join('、');
+  } catch { section.hidden = true; }
+}
+
+$('#authorize-zip').addEventListener('click', async () => {
+  const button = $('#authorize-zip');
+  const status = $('#status');
+  button.disabled = true;
+  try {
+    const origins = JSON.parse($('#zip-permission').dataset.origins || '[]');
+    if (!origins.length) throw new Error('当前没有等待授权的媒体域名。');
+    const granted = await chrome.permissions.request({origins});
+    if (!granted) throw new Error('未授权媒体域名。回到拾映任务详情即可重新授权或重试。');
+    $('#zip-permission').hidden = true;
+    status.textContent = '授权完成。请回到拾映任务详情，点击“重试”重新打包。';
+  } catch (error) { status.textContent = error.message || '媒体域名授权失败'; }
+  finally { button.disabled = false; }
+});
 
 $('#connect').addEventListener('click', async () => {
   const button = $('#connect');
@@ -37,3 +63,5 @@ $('#connect').addEventListener('click', async () => {
     button.disabled = false;
   }
 });
+
+showZipPermission();

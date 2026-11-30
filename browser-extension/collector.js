@@ -83,13 +83,20 @@ const LocalCollector = (() => {
     const text = typeof body?.markdown === 'string' ? body.markdown : '';
     const articleImages = [...text.matchAll(/!\[[^\]]*\]\((https:\/\/[^\s)]+)(?:\s+[^)]*)?\)/g)].map(m => m[1]);
     const title = article.article_title || article.articleTitle || raw.desc || `作品 ${id}`;
-    const imageGroups = images.filter(x => x && typeof x === 'object').map(x => urls(x.display_image || x)).filter(x => x.length);
-    imageGroups.push(...unique(articleImages).flatMap(url => urls(url).map(safeUrl => [safeUrl])));
+    const rawImageGroups = images.filter(x => x && typeof x === 'object').map(x => urls(x.display_image || x)).filter(x => x.length);
+    const articleImageGroups = unique(articleImages).map(url => urls(url)).filter(x => x.length);
+    const orderedImageGroups = kind === 'article' ? [...articleImageGroups, ...rawImageGroups] : rawImageGroups;
+    const seenImageUrls = new Set();
+    const imageGroups = orderedImageGroups.filter(group => {
+      if (group.some(url => seenImageUrls.has(url))) return false;
+      group.forEach(url => seenImageUrls.add(url));
+      return true;
+    });
     return {
       id, title: String(title), author: String(author.nickname || ''),
       kind, published: Number(raw.create_time || raw.createTime || 0),
       url: `https://www.douyin.com/${kind === 'article' ? 'article' : kind === 'image' ? 'note' : 'video'}/${id}`,
-      video_urls: unique(videoUrls), images: imageGroups, audio_urls: urls(music.play_url || music.playUrl),
+      video_urls: unique(videoUrls).slice(0, 4), images: imageGroups, audio_urls: urls(music.play_url || music.playUrl),
       cover_urls: urls(video.cover || video.origin_cover), text,
       article_has_more: article.has_more === true, statistics: raw.statistics || {}
     };
@@ -143,12 +150,18 @@ const LocalCollector = (() => {
   async function ready(tabId) { if (sessions.has(tabId)) sessions.get(tabId).ready = true; }
   function tabClosed(tabId) {
     const jobId = jobsByTab.get(tabId);
-    if (jobId) runState.cancelled.add(jobId);
+    if (jobId) cancelWork(jobId).catch(() => {});
     sessions.delete(tabId);
     jobsByTab.delete(tabId);
   }
 
-  const runState = {cancelled: new Set()};
+  const runState = {cancelled: new Set(), downloads: new Map()};
+  async function cancelWork(jobId) {
+    runState.cancelled.add(jobId);
+    const downloadId = runState.downloads.get(jobId);
+    if (downloadId !== undefined) await chrome.downloads.cancel(downloadId).catch(() => {});
+    await chrome.runtime.sendMessage({type:'CANCEL_ZIP',jobId}).catch(() => {});
+  }
   async function collectIds(job, tabId, resolvedUrl, priorIds) {
     const session = sessions.get(tabId);
     const singleId = postId(resolvedUrl);
@@ -182,13 +195,6 @@ const LocalCollector = (() => {
     return {ids: ids.slice(0, limit), warnings: ended ? [] : ['列表已停止继续加载；无法确认已读到该博主的全部作品。'], filtered: observed.filter(id => priorIds.has(id)).length, links};
   }
 
-  function extFromUrl(url, fallback) {
-    try {
-      const ext = new URL(url).pathname.match(/\.(mp4|m4a|mp3|aac|webm|jpg|jpeg|png|webp|gif)(?:$|\?)/i)?.[1];
-      if (ext) return `.${ext.toLowerCase()}`;
-    } catch {}
-    return fallback;
-  }
   function safeName(value, max = 60) {
     return String(value || '').replace(/[\x00-\x1f<>:"/\\|?*]/g, '_').trim().replace(/[ .]+$/g, '').slice(0, max) || '未命名';
   }
@@ -213,6 +219,7 @@ const LocalCollector = (() => {
       // Periodic Downloads API calls keep this MV3 worker active during long transfers.
       const heartbeat = setInterval(async () => {
         try {
+          if (job && runState.cancelled.has(job.id)) { await chrome.downloads.cancel(id).catch(() => {}); finish(new DOMException('已取消', 'AbortError')); return; }
           const item = await check();
           if (item?.state === 'complete') { finish(null, item); return; }
           if (item?.state === 'interrupted') { finish(new Error('下载中断：' + (item.error || '未知原因'))); return; }
@@ -237,95 +244,102 @@ const LocalCollector = (() => {
       chrome.downloads.onChanged.addListener(listener);
     });
   }
-  async function saveAsset(job, post, urlList, name, mimeFallback) {
-    if (!urlList?.length) throw new Error('作品没有可下载的资源链接');
-    const folder = `拾映/${safeName(post.author)}/${safeName(post.title)}_${post.id}`;
-    const firstExt = extFromUrl(urlList[0], '');
-    const baseName = firstExt ? name.replace(/\.[^.]+$/, '') + firstExt : name;
-    let lastError;
-    for (const url of urlList) {
-      try {
-        const id = await download(url, `${folder}/${baseName}`);
-        const item = await waitDownload(id, 120000, job);
-        return {id: crypto.randomUUID(), name: item.filename.split(/[\\/]/).pop(), size: Math.max(0, item.fileSize || 0), mime: item.mime || mimeFallback,
-          url, downloadId: id, local: true};
-      } catch (error) { lastError = error; }
-    }
-    throw lastError || new Error('浏览器无法下载该文件');
-  }
-  async function saveText(job, post, filename, text, mime) {
+  async function ensureOffscreen() {
     try {
-      await chrome.offscreen.createDocument({url: 'offscreen.html', reasons: ['BLOBS'], justification: 'Create local text files for the user to download'});
+      await chrome.offscreen.createDocument({url: 'offscreen.html', reasons: ['BLOBS'], justification: 'Create one local ZIP archive for each Douyin post'});
     } catch (error) {
       if (!/single offscreen document/i.test(error.message || '')) throw error;
     }
-    const blob = await chrome.runtime.sendMessage({type: 'MAKE_TEXT_BLOB', text: String(text || ''), mime});
-    if (!blob?.url?.startsWith('blob:')) throw new Error('本机文本文件生成失败');
-    const folder = `拾映/${safeName(post.author)}/${safeName(post.title)}_${post.id}`;
+  }
+  function requiredOrigins(entries) {
+    return unique(entries.filter(entry => entry.type === 'remote').flatMap(entry => entry.urls || [])
+      .map(url => { try { return `${new URL(url).origin}/*`; } catch { return ''; } }).filter(Boolean));
+  }
+  async function saveZip(job, post, entries) {
+    if (runState.cancelled.has(job.id)) throw new DOMException('已取消', 'AbortError');
+    const origins = requiredOrigins(entries);
+    const missing = [];
+    for (const origin of origins) {
+      if (!await chrome.permissions.contains({origins: [origin]})) missing.push(origin);
+    }
+    if (missing.length) {
+      const error = new Error(`请打开浏览器工具栏的「拾映本地采集」扩展，点击“授权 ZIP 媒体域名”，然后重试任务。需要访问：${missing.map(value => value.replace(/^https:\/\//, '').replace(/\/\*$/, '')).join('、')}`);
+      error.permissionOrigins = missing;
+      throw error;
+    }
+    await ensureOffscreen();
+    const archive = await chrome.runtime.sendMessage({type: 'MAKE_ZIP', jobId: job.id, entries});
+    if (archive?.cancelled || runState.cancelled.has(job.id)) {
+      if (archive?.url) await chrome.runtime.sendMessage({type:'REVOKE_TEXT_BLOB',url:archive.url}).catch(() => {});
+      throw new DOMException('已取消', 'AbortError');
+    }
+    if (archive?.error || !archive?.url?.startsWith('blob:')) throw new Error(archive?.error || '本机 ZIP 文件生成失败');
+    const folder = `拾映/${safeName(post.author)}`;
+    const filename = `${safeName(post.title)}_${post.id}.zip`;
     try {
-      const id = await download(blob.url, `${folder}/${filename}`);
+      const id = await download(archive.url, `${folder}/${filename}`);
+      runState.downloads.set(job.id, id);
+      if (runState.cancelled.has(job.id)) { await chrome.downloads.cancel(id).catch(() => {}); throw new DOMException('已取消', 'AbortError'); }
       const downloaded = await waitDownload(id, 120000, job);
-      return {id: crypto.randomUUID(), name: downloaded.filename.split(/[\\/]/).pop(),
-        size: Math.max(0, downloaded.fileSize || 0), mime: mime.split(';')[0], downloadId: id, local: true};
+      return {file: {id: crypto.randomUUID(), name: downloaded.filename.split(/[\\/]/).pop(),
+        size: Math.max(0, downloaded.fileSize || archive.size || 0), mime: 'application/zip',
+        downloadId: id, local: true}, archiveFiles: archive.files || [], errors: archive.errors || []};
     } finally {
-      await chrome.runtime.sendMessage({type: 'REVOKE_TEXT_BLOB', url: blob.url}).catch(() => {});
+      runState.downloads.delete(job.id);
+      await chrome.runtime.sendMessage({type: 'REVOKE_TEXT_BLOB', url: archive.url}).catch(() => {});
     }
   }
   function articleText(post) {
     let text = post.text || '';
     const replacements = post._imageNames || {};
     for (const [url, name] of Object.entries(replacements)) text = text.split(url).join(name);
+    const unreferenced = [...new Set(Object.values(replacements))].filter(name => !text.includes(name));
+    if (unreferenced.length) text += `\n\n## 配图\n\n${unreferenced.map((name, index) => `![配图 ${index + 1}](${name})`).join('\n\n')}`;
     return `# ${post.title.replace(/[\r\n]+/g, ' ')}\n\n作者：${post.author}\n\n来源：${post.url}\n\n${text}\n`;
   }
   async function savePost(job, tabId, post) {
-    const errors = [], files = [];
-    const kind = post.kind;
+    const entries = [], replacements = {}, kind = post.kind;
+    const addMedia = (urlsList, name, mime) => { if (urlsList?.length) entries.push({type: 'remote', urls: urlsList, name, mime}); };
     if (kind === 'video') {
-      let videoFile = null;
-      if (job.options.video) {
-        try { videoFile = await saveAsset(job, post, post.video_urls, 'video.mp4', 'video/mp4'); files.push(videoFile); }
-        catch (error) { errors.push(error.message); }
-      }
+      if (job.options.video) addMedia(post.video_urls, 'video.mp4', 'video/mp4');
       if (job.options.audio) {
-        if (post.audio_urls?.length) {
-          try { files.push(await saveAsset(job, post, post.audio_urls, 'audio.m4a', 'audio/mp4')); }
-          catch (error) { errors.push(`音频：${error.message}`); }
-        } else errors.push('平台未提供独立音频地址；本地扩展暂不能从视频转码提取 MP3。');
+        if (post.audio_urls?.length) addMedia(post.audio_urls, 'audio.m4a', 'audio/mp4');
+        else post._packageErrors = ['平台未提供独立音频地址；本地扩展暂不能从视频转码提取 MP3。'];
       }
-      if (post.cover_urls?.length) {
-        try { files.push(await saveAsset(job, post, post.cover_urls, 'cover.jpg', 'image/jpeg')); } catch {}
-      }
-      files.push(await saveText(job, post, `${safeName(post.title)}_${post.id}.txt`, post.title, 'text/plain;charset=utf-8'));
+      addMedia(post.cover_urls, 'cover.jpg', 'image/jpeg');
+      entries.unshift({type: 'text', name: '内容.md', content: `# ${post.title}\n\n作者：${post.author}\n\n来源：${post.url}\n\n${post.text || post.title}\n`});
     } else if (kind === 'image' || kind === 'article') {
-      const replacements = {};
       if (kind === 'article' || job.options.images) {
         for (let index = 0; index < post.images.length; index++) {
-          try {
-            const file = await saveAsset(job, post, post.images[index], `image_${String(index + 1).padStart(3, '0')}.jpg`, 'image/jpeg');
-            files.push(file);
-            for (const url of post.images[index]) replacements[url] = file.name;
-          } catch (error) { errors.push(`图片 ${index + 1}：${error.message}`); }
+          const name = `images/${String(index + 1).padStart(3, '0')}.jpg`;
+          addMedia(post.images[index], name, 'image/jpeg');
+          for (const url of post.images[index]) replacements[url] = name;
         }
       }
       if (kind === 'article') {
         post._imageNames = replacements;
-        const markdown = articleText(post);
-        files.push(await saveText(job, post, `${safeName(post.title)}_${post.id}.md`, markdown, 'text/markdown;charset=utf-8'));
-        files.push(await saveText(job, post, `${safeName(post.title)}_${post.id}.txt`, post.text, 'text/plain;charset=utf-8'));
+        entries.unshift({type: 'text', name: '文章.md', content: articleText(post)});
       } else {
-        files.push(await saveText(job, post, `${safeName(post.title)}_${post.id}.txt`, post.title, 'text/plain;charset=utf-8'));
-        if (job.options.audio && post.audio_urls?.length) {
-          try { files.push(await saveAsset(job, post, post.audio_urls, 'music.m4a', 'audio/mp4')); }
-          catch (error) { errors.push(`配乐：${error.message}`); }
-        }
+        const imageList = (job.options.images ? post.images : []).map((group, index) => group?.length
+          ? `![配图 ${index + 1}](images/${String(index + 1).padStart(3, '0')}.jpg)` : '').filter(Boolean).join('\n\n');
+        entries.unshift({type: 'text', name: '内容.md', content: `# ${post.title}\n\n作者：${post.author}\n\n来源：${post.url}\n\n${imageList}`});
+        if (job.options.audio) addMedia(post.audio_urls, 'music.m4a', 'audio/mp4');
       }
     }
+    if (!entries.length) throw new Error('没有可打包的文章或媒体内容');
+    if (post._packageErrors?.length) entries.push({type: 'text', name: '采集说明.txt', content: `${post._packageErrors.join('\n')}\n`});
+    job.message = '正在准备本机 ZIP 文件';
+    await save(job);
+    const result = await saveZip(job, post, entries);
+    const errors = [...(post._packageErrors || []), ...result.errors];
+    const files = [result.file];
     const metadata = {id: post.id, title: post.title, author: post.author, kind: post.kind, published: post.published,
       url: post.url, statistics: post.statistics, text_source: post.text_source, text: post.text,
-      preview_urls: post.images.flat(), video_preview: post.video_urls[0] || '', audio_preview: post.audio_urls[0] || '',
-      errors, files: files.map(file => file.name), captured_at: Date.now() / 1000};
+      preview_urls: post.images.map(group => group[0]).filter(Boolean), cover_preview: post.cover_urls[0] || '',
+      video_preview: post.video_urls[0] || '', audio_preview: post.audio_urls[0] || '',
+      archive_files: result.archiveFiles, errors, files: files.map(file => file.name), captured_at: Date.now() / 1000};
     return {id: crypto.randomUUID(), job_id: job.id, remote_id: post.id, title: post.title, author: post.author,
-      kind: post.kind, published: post.published, status: errors.length ? (files.length ? 'failed' : 'failed') : 'done',
+      kind: post.kind, published: post.published, status: errors.length ? 'failed' : 'done',
       error: errors.join('；'), metadata, files, scope: job.scope};
   }
 
@@ -354,9 +368,14 @@ const LocalCollector = (() => {
     return post;
   }
 
-  async function runJob(job, source) {
+  async function runJob(job, source, retry = false) {
     const prior = await LocalStore.listItems(job.scope);
     const priorIds = new Set(job.options.skip_saved === false ? [] : prior.filter(item => item.status === 'done').map(item => item.remote_id));
+    const previousItems = retry ? await LocalStore.getItems(job.id) : [];
+    // Pin retries to the original selection. Older jobs can recover it from their item records.
+    const targets = retry ? job.targets || previousItems.map(item => ({id: item.remote_id,
+      url: item.metadata?.url || `https://www.douyin.com/${item.kind === 'article' ? 'article' : item.kind === 'image' ? 'note' : 'video'}/${item.remote_id}`})) : null;
+    const completedIds = new Set(previousItems.filter(item => item.status === 'done').map(item => item.remote_id));
     await update(job, {status: 'discovering', message: '正在打开本机抖音浏览器'});
     const tab = await chrome.tabs.create({url: source, active: true});
     const tabId = tab.id;
@@ -368,15 +387,22 @@ const LocalCollector = (() => {
       await waitComplete(tabId);
       await delay(2600);
       const resolved = (await chrome.tabs.get(tabId)).url || source;
-      const result = await collectIds(job, tabId, resolved, priorIds);
+      const result = targets?.length ? {
+        ids: targets.map(target => target.id).filter(id => !completedIds.has(id)),
+        links: new Map(targets.map(target => [target.id, target])), warnings: job.warnings || [], filtered: job.filtered || 0
+      } : await collectIds(job, tabId, resolved, priorIds);
       job.warnings = result.warnings;
       job.filtered = result.filtered;
+      job.targets = targets?.length ? targets : result.ids.map(id => ({id,
+        url: result.links?.get(id)?.url || session.posts.get(id)?.url || `https://www.douyin.com/video/${id}`}));
+      const alreadyFinished = job.targets.filter(target => completedIds.has(target.id)).length;
       if (!result.ids.length) {
-        await update(job, {status: 'completed', discovered: 0, finished: 0, failed: 0, message: `没有新作品，已过滤 ${result.filtered} 个本机已保存作品。`});
+        await update(job, {status: 'completed', discovered: job.targets.length, finished: alreadyFinished, failed: 0,
+          message: alreadyFinished ? '本次任务的作品均已保存，无需重复下载。' : `没有新作品，已过滤 ${result.filtered} 个本机已保存作品。`});
         await chrome.tabs.remove(tabId).catch(() => {});
         return;
       }
-      await update(job, {status: 'downloading', discovered: result.ids.length, finished: 0, failed: 0, message: `开始保存 ${result.ids.length} 个作品`});
+      await update(job, {status: 'downloading', discovered: job.targets.length, finished: alreadyFinished, failed: 0, message: `开始保存 ${result.ids.length} 个作品`});
       for (let index = 0; index < result.ids.length; index++) {
         if (runState.cancelled.has(job.id)) throw new DOMException('已取消', 'AbortError');
         const id = result.ids[index];
@@ -384,19 +410,23 @@ const LocalCollector = (() => {
           const post = await getPostForId(session, tabId, id, result.links?.get(id));
           const item = await savePost(job, tabId, post);
           await LocalStore.putItem(item);
-          job.finished += 1;
           if (item.status === 'failed') job.failed += 1;
+          else job.finished += 1;
         } catch (error) {
+          if (error.name === 'AbortError' || runState.cancelled.has(job.id)) throw error;
           job.failed += 1;
+          if (error.permissionOrigins?.length) job.permissionOrigins = unique([...(job.permissionOrigins || []), ...error.permissionOrigins]);
           const item = {id: crypto.randomUUID(), job_id: job.id, remote_id: id, title: session.posts.get(id)?.title || `作品 ${id}`,
             author: session.posts.get(id)?.author || '', kind: session.posts.get(id)?.kind || 'unknown', published: 0,
             status: 'failed', error: error.message || '作品处理失败', metadata: {}, files: [], scope: job.scope};
           await LocalStore.putItem(item);
         }
+        if (runState.cancelled.has(job.id)) throw new DOMException('已取消', 'AbortError');
         await update(job, {status: 'downloading', message: `正在保存第 ${index + 1} / ${result.ids.length} 个作品`});
       }
       const status = job.failed ? 'partial' : 'completed';
-      await update(job, {status, message: job.failed ? `完成 ${job.finished} 个，${job.failed} 个未完整保存。` : '采集完成，文件已保存在本机下载目录。'});
+      const permissionHint = job.permissionOrigins?.length ? '请在扩展菜单授权 ZIP 媒体域名后重试。' : '';
+      await update(job, {status, message: job.failed ? `完成 ${job.finished} 个，${job.failed} 个未完整保存。${permissionHint}` : '采集完成，每篇作品已打包为 ZIP 并保存在本机下载目录。'});
       await chrome.tabs.remove(tabId).catch(() => {});
     } catch (error) {
       const cancelled = error?.name === 'AbortError' || runState.cancelled.has(job.id);
@@ -421,6 +451,13 @@ const LocalCollector = (() => {
     }
   }
 
+  async function zipProgress(jobId, message) {
+    if (runState.cancelled.has(jobId)) return;
+    const job = await LocalStore.getJob(jobId);
+    if (!job || !['queued', 'discovering', 'downloading'].includes(job.status)) return;
+    await update(job, {message: String(message || '正在生成本机 ZIP')});
+  }
+
   async function createJob({scope, origin, owner, source, options}) {
     const url = extractUrl(source);
     if (!['video', 'audio', 'images', 'articles'].some(key => options?.[key])) throw new Error('至少选择一种内容类型。');
@@ -437,7 +474,7 @@ const LocalCollector = (() => {
   async function handle({operation, data, scope, origin, owner, tabId}) {
     await recoverStaleJobs();
     switch (operation) {
-      case 'PING': return {connected: true, origin};
+      case 'PING': return {connected: true, origin, version: chrome.runtime.getManifest().version, features:['post_zip_v1', 'fixed_retry_targets_v1']};
       case 'OPEN_DOUYIN': return chrome.tabs.create({url: 'https://www.douyin.com/', active: true}).then(() => ({ok: true}));
       case 'CREATE_JOB': return createJob({scope, origin, owner, source: data.source, options: data.options || {}});
       case 'LIST_JOBS': return (await LocalStore.listJobs(scope)).sort((a,b) => b.created - a.created);
@@ -452,15 +489,16 @@ const LocalCollector = (() => {
         if (!job || job.scope !== scope) throw new Error('任务不存在');
         runState.cancelled.add(job.id);
         await update(job, {status: 'cancelled', message: '正在停止本机任务'});
+        await cancelWork(job.id);
         return {ok: true};
       }
       case 'RETRY_JOB': {
         const job = await LocalStore.getJob(data.id);
         if (!job || job.scope !== scope) throw new Error('任务不存在');
         if (['queued', 'discovering', 'downloading'].includes(job.status)) throw new Error('任务仍在运行');
-        job.failed = 0; job.finished = 0; job.warnings = [];
+        job.failed = 0; job.finished = 0; job.warnings = []; job.permissionOrigins = [];
         await update(job, {status: 'queued', message: '已加入本机重试队列'});
-        runJob(job, job.url);
+        runJob(job, job.url, true);
         return {ok: true};
       }
       case 'DELETE_JOB': {
@@ -490,5 +528,5 @@ const LocalCollector = (() => {
     }
   }
 
-  return {handle, capture, ready, tabClosed, recoverStaleJobs};
+  return {handle, capture, ready, tabClosed, recoverStaleJobs, zipProgress};
 })();

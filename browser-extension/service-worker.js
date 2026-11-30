@@ -71,6 +71,20 @@ async function handleAppMessage(message, sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'GET_ZIP_PERMISSION_ORIGINS') {
+    if (!sender.url?.startsWith(chrome.runtime.getURL(''))) return false;
+    (async () => {
+      const origins = [...new Set((await LocalStore.listAllJobs()).flatMap(job => job.permissionOrigins || []))];
+      const missing = [];
+      for (const origin of origins) if (!await chrome.permissions.contains({origins: [origin]})) missing.push(origin);
+      return missing;
+    })().then(origins => sendResponse({origins})).catch(error => sendResponse({error: error.message}));
+    return true;
+  }
+  if (message?.type === 'ZIP_PROGRESS') {
+    if (sender.url?.startsWith(chrome.runtime.getURL(''))) LocalCollector.zipProgress(message.jobId, message.message).catch(() => {});
+    return false;
+  }
   if (message?.type === 'REGISTER_SITE') {
     if (!sender.url?.startsWith(chrome.runtime.getURL(''))) return false;
     registerSite(message.origin, message.tabId).then(sendResponse).catch(error => sendResponse({ok: false, error: error.message}));
