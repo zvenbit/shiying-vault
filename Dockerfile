@@ -16,6 +16,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
 COPY app ./app
 COPY browser-extension ./browser-extension
+COPY scripts/doctor.py ./scripts/doctor.py
 RUN mkdir -p /data && chown pwuser:pwuser /data
 USER pwuser
 EXPOSE 8765

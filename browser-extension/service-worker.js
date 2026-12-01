@@ -1,6 +1,6 @@
 'use strict';
 
-importScripts('storage.js', 'collector.js');
+importScripts('storage.js', 'workspaces.js', 'collector.js');
 
 const SITE_KEY = 'authorizedSites';
 const DOUYIN_MATCHES = [
@@ -64,10 +64,24 @@ async function handleAppMessage(message, sender) {
   if (!trustedAppMessage(message, sender)) throw new Error('拾映本地连接来源无效。');
   const sites = await authorizedSites();
   if (!sites.includes(message.origin)) throw new Error('请先从扩展菜单授权当前拾映站点。');
-  const owner = String(message.owner || '').slice(0, 80);
-  if (!owner) throw new Error('拾映账号信息缺失，请刷新页面并重新登录。');
-  const scope = `${message.origin}|${owner}`;
-  return LocalCollector.handle({operation: message.operation, data: message.data || {}, scope, origin: message.origin, owner, tabId: sender.tab.id});
+  // Serialize selection and task creation so another tab cannot change the active
+  // workspace between a scope check and writing the new task.
+  return LocalWorkspaces.run(message.origin, async () => {
+    await LocalCollector.recoverStaleJobs();
+    const state = await LocalWorkspaces.current(message.origin);
+    const data = message.data || {};
+    if (data.workspaceId && data.workspaceId !== state.selected) {
+      throw new Error('本机空间已在其他页面切换，请刷新后重试。');
+    }
+    if (message.operation === 'LIST_WORKSPACES') return state;
+    if (message.operation === 'SELECT_WORKSPACE') return LocalWorkspaces.select(message.origin, data.id);
+    const owner = state.selected;
+    const result = await LocalCollector.handle({operation: message.operation, data,
+      scope: `${message.origin}|${owner}`, origin: message.origin, owner, tabId: sender.tab.id});
+    if (message.operation === 'PING') return {...result,
+      features: [...result.features, 'accountless_workspaces_v1'], workspaces: state};
+    return result;
+  });
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {

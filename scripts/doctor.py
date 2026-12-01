@@ -1,43 +1,24 @@
 #!/usr/bin/env python3
-"""Non-secret operational diagnostics. Run inside the deployment container."""
+"""Read-only checks for the account-free web shell; no platform requests."""
 import importlib.metadata
-import asyncio
-import ipaddress
-import os
+import json
 from pathlib import Path
-import shutil
-import socket
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app.network import validate_url
-
-print('拾映部署检查')
-print('FFmpeg:', shutil.which('ffmpeg') or '未找到')
-for package in ('fastapi','uvicorn','playwright','cryptography'):
-    try: print(package + ':', importlib.metadata.version(package))
-    except importlib.metadata.PackageNotFoundError: print(package + ': 未安装')
-data = Path(os.environ.get('VAULT_DATA','/data'))
-print('数据目录可写:', data.is_dir() and os.access(data,os.W_OK))
-try:
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as p:
-        print('Chromium 已安装:', Path(p.chromium.executable_path).is_file())
-except Exception:
-    print('Chromium 检查失败，请确认 Playwright 安装')
-async def check_network():
-    for host in ('www.douyin.com','v.douyin.com','lf-douyin-pc-web.douyinstatic.com',
-                 'vcs.zijieapi.com','auth.zijieapi.com',
-                 'lf-rc1.yhgfb-cn-static.com','lf-ucenter-web.yhgfb-cn-static.com'):
-        try:
-            ips=sorted({r[4][0] for r in socket.getaddrinfo(host,443)})
-            print(host, ', '.join(ips))
-            fake=any(ipaddress.ip_address(ip) in ipaddress.ip_network('198.18.0.0/15') for ip in ips)
-            await validate_url('https://' + host + '/')
-            print('  地址校验通过' + ('（代理 Fake-IP 已通过独立公网 DNS 复核）' if fake else ''))
-        except (OSError, ValueError) as e:
-            print('  地址校验失败:', str(e))
-asyncio.run(check_network())
-print('地址校验通过不代表作品接口可用；仍需在页面提交真实任务验收。')
-print('浏览器沙箱:', os.environ.get('BROWSER_SANDBOX','true'))
-print('本检查不会读取或输出登录 Cookie、密码或加密密钥。')
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root))
+print('拾映部署检查（免账号版）')
+for package in ('fastapi', 'uvicorn'):
+    try:
+        print(package + ':', importlib.metadata.version(package))
+    except importlib.metadata.PackageNotFoundError:
+        raise SystemExit(package + ': 未安装')
+from app.main import app, web_config
+print('服务版本:', app.version)
+print('需要拾映账号:', web_config()['account_required'])
+for name in ('app/static/index.html', 'browser-extension/manifest.json', 'browser-extension/workspaces.js'):
+    if not (root / name).is_file():
+        raise SystemExit('缺少文件: ' + name)
+print('扩展版本:', json.loads((root / 'browser-extension/manifest.json').read_text())['version'])
+print('静态文件检查通过。运行服务后用 /healthz 检查 HTTP，再在用户浏览器验收扩展。')
+print('此服务无需账号数据库、Chromium 或 FFmpeg；不会连接抖音或读取旧服务器数据。')

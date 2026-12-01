@@ -57,6 +57,7 @@ const LocalStore = (() => {
     getJob: id => request('jobs', 'get', id),
     listJobs: scope => queryIndex('jobs', 'scope', scope),
     listAllJobs: () => queryAll('jobs'),
+    listAllItems: () => queryAll('items'),
     putItem: async item => {
       // A retried post replaces its previous failed record instead of duplicating it in the task list.
       const existing = (await queryIndex('items', 'jobId', item.job_id)).find(row => row.remote_id === item.remote_id);

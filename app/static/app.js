@@ -3,11 +3,11 @@ const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon = n => `<svg aria-hidden="true"><use href="#i-${n}"/></svg>`;
-const names = {home:'采集工作台',library:'我的内容库',jobs:'任务记录',settings:'账号与连接',members:'成员管理'};
+const names = {home:'采集工作台',library:'我的内容库',jobs:'任务记录',settings:'本机与连接'};
 const kinds = {video:'视频',image:'图文',article:'文章',unknown:'待识别'};
 const states = {queued:['排队中','working'],discovering:['正在读取','working'],downloading:['保存中','working'],completed:['已完成','ok'],partial:['部分完成','warn'],failed:['获取失败','error'],interrupted:['已暂停，可重试','warn'],cancelled:['已取消','']};
 const active = new Set(['queued','discovering','downloading']);
-let user = null, jobs = [], library = [], view = 'home', filter = 'all', refreshing = false;
+let jobs = [], library = [], view = 'home', filter = 'all', refreshing = false, switchingWorkspace = false;
 let toastTimer = null, modalMode = '', selectedJob = null, extensionConnected = false, extensionInfo = null;
 let itemReturn = null, itemSequence = null, taskItems = [], modalRevision = 0;
 
@@ -21,38 +21,55 @@ async function api(path,method='GET',data) {
  if(path==='/jobs'&&method==='POST')return localRequest('CREATE_JOB',{source:data.source,options:data});
  if(path==='/library'&&method==='GET')return localRequest('LIST_LIBRARY');
  if(job){const id=decodeURIComponent(job[1]);if(job[2])return localRequest(job[2]==='cancel'?'CANCEL_JOB':'RETRY_JOB',{id});if(method==='GET')return localRequest('GET_JOB',{id});if(method==='DELETE')return localRequest('DELETE_JOB',{id});}
- const response=await fetch(`/api${path}`,{method,headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,credentials:'same-origin'});
+ const response=await fetch(`/api${path}`,{method,headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,credentials:'omit'});
  let result; try {result=await response.json();} catch {result={detail:'服务暂时无法响应，请稍后再试'};}
- if (!response.ok) {if(response.status===401 && path!=='/login') showAuth(); const detail=typeof result.detail==='string'?result.detail:'输入内容不符合要求，请检查后重试'; const error=new Error(detail); error.status=response.status; throw error;}
+ if (!response.ok) {const detail=typeof result.detail==='string'?result.detail:'输入内容不符合要求，请检查后重试'; const error=new Error(detail); error.status=response.status; throw error;}
  return result;
 }
 function supportsZip(info) {return Boolean(info?.features?.includes('post_zip_v1'));}
+function supportsWorkspaces(info) {return Boolean(info?.features?.includes('accountless_workspaces_v1'));}
+const extensionUpgrade = '请将扩展更新到 v1.2.0 或更新版本：覆盖原扩展文件夹后重新加载，再刷新本页。请勿卸载，以保留下载记录。';
 async function localRequest(operation,data={}) {
  if(!window.SHIYING_LOCAL)throw new Error('拾映本地扩展尚未加载，请刷新页面。');
- if(operation==='CREATE_JOB'||operation==='RETRY_JOB') {
-  const info=await window.SHIYING_LOCAL.request('PING');
-  if(!supportsZip(info))throw new Error('当前扩展版本不支持新版 ZIP 采集。请下载最新版，覆盖原扩展文件夹后重新加载，再刷新拾映页面。');
-  if(operation==='RETRY_JOB'&&!info.features?.includes('fixed_retry_targets_v1'))throw new Error('请先更新并重新加载 v1.1.2 或更新的扩展，再重试。新版只补齐原任务未完成的作品，不会获取其他作品。');
+ if(operation!=='PING') {
+  if(!supportsWorkspaces(extensionInfo)||!supportsZip(extensionInfo))throw new Error(extensionUpgrade);
+  data={...data,workspaceId:extensionInfo.workspaces.selected};
  }
  return window.SHIYING_LOCAL.request(operation,data);
 }
-function showAuth() {VaultGallery.clear();user=null; $('#auth').hidden=false; $('#shell').hidden=true; if($('#modal').open) $('#modal').close();}
-function showApp() {$('#auth').hidden=true; $('#shell').hidden=false; $('#username').textContent=user.username; $('#avatar').textContent=user.username.slice(0,1).toUpperCase(); $('#role').textContent=user.role==='admin'?'空间管理员':'空间成员'; $('#members-nav').hidden=user.role!=='admin'; $('#limit').max=user.max_items; $('#limit').value=Math.min(Number($('#limit').value),user.max_items); updateStats();}
+function renderWorkspaces() {
+ const state=extensionInfo?.workspaces;
+ const list=state?.list||[];
+ const space=list.find(entry=>entry.id===state.selected);
+ $('#workspace-name').textContent=space?.label||'本机空间';
+ const select=$('#workspace-select');
+ const html=list.length?list.map(entry=>`<option value="${esc(entry.id)}">${esc(entry.label)} · ${entry.jobs} 个任务 / ${entry.items} 条内容</option>`).join(''):'<option value="">连接扩展后显示</option>';
+ if(select.innerHTML!==html)select.innerHTML=html;
+ select.value=state?.selected||'';
+ select.disabled=!supportsWorkspaces(extensionInfo)||switchingWorkspace||list.some(entry=>entry.active);
+ $('#workspace-description').textContent=state
+  ? `${space?.label||'本机空间'}的记录保存在此浏览器。${list.length>1?'可以切换历史空间查看以前的下载记录；采集进行中暂不能切换。':'原有记录已保留，新任务也保存在这个空间。'}`
+  : '连接新版扩展后，会自动识别这个站点的旧下载记录。多个旧账号的记录分别保留为历史空间。';
+}
+function resetWorkspaceView() {
+ jobs=[];library=[];selectedJob=null;taskItems=[];
+ if($('#modal').open)$('#modal').close();
+ VaultGallery.clear();renderJobs();renderLibrary();
+}
 function updateStats() {
- if(!user) return;
  const totalBytes=library.reduce((sum,item)=>sum+(item.files||[]).reduce((n,file)=>n+(Number(file.size)||0),0),0);
  $('#library-count').textContent=library.length; $('#stat-items').textContent=library.length;
  $('#stat-active').textContent=jobs.filter(j=>active.has(j.status)).length; $('#stat-size').textContent=bytes(totalBytes);
  $('#storage-percent').textContent='本机'; $('#storage-text').textContent='文件保存在此浏览器的下载目录';
- $('#connection-label').textContent=extensionConnected?(supportsZip(extensionInfo)?`本机扩展 v${extensionInfo.version}`:'扩展需要更新'):'需要安装本机扩展'; $('#connection-dot').classList.toggle('connected',extensionConnected&&supportsZip(extensionInfo));
+ $('#connection-label').textContent=extensionConnected?(supportsZip(extensionInfo)&&supportsWorkspaces(extensionInfo)?`本机扩展 v${extensionInfo.version}`:'扩展需要更新'):'需要安装本机扩展'; $('#connection-dot').classList.toggle('connected',extensionConnected&&supportsZip(extensionInfo)&&supportsWorkspaces(extensionInfo));
  $('#connection-description').textContent=extensionConnected
-  ?(supportsZip(extensionInfo)?`已连接 v${extensionInfo.version}，每篇作品在本机打包成一个 ZIP。`:'当前扩展未提供新版 ZIP 功能。请下载最新版，覆盖当前加载的扩展文件夹，在扩展管理页重新加载，再刷新此页面。')
+  ?(supportsZip(extensionInfo)&&supportsWorkspaces(extensionInfo)?`已连接 v${extensionInfo.version}，每篇作品在本机打包成一个 ZIP。`:extensionUpgrade)
   :'安装一次拾映浏览器扩展，并从扩展菜单授权当前站点。抖音登录状态由本机浏览器管理。';
 }
 function setView(next) {
- if(!names[next] || next==='members' && user?.role!=='admin') return;
+ if(!names[next]) return;
  view=next; $$('.view').forEach(el=>el.hidden=el.id!==`view-${next}`); $$('.nav-item').forEach(el=>el.classList.toggle('active',el.dataset.view===next)); $('#page-title').textContent=names[next];
- if(next==='library') renderLibrary(); if(next==='members') loadMembers(); window.scrollTo({top:0,behavior:'instant'});
+ if(next==='library') renderLibrary(); window.scrollTo({top:0,behavior:'instant'});
 }
 function empty(title,description,type='folder') {return `<div class="empty">${icon(type)}<div><h3>${esc(title)}</h3><p>${esc(description)}</p></div></div>`;}
 function jobRow(job) {
@@ -77,18 +94,20 @@ function renderLibrary() {
  }).join(''):empty(query||filter!=='all'?'没有找到匹配的内容':'你的内容库，等第一份收藏',query||filter!=='all'?'换个关键词或内容类型试试。':'采集完成后，视频、音频、图片和文章会出现在这里。');
 }
 async function refresh() {
- if(!user||refreshing) return; refreshing=true;
+ if(refreshing||switchingWorkspace) return; refreshing=true;
  try {
-  user=await api('/me');
-  try {extensionInfo=await localRequest('PING');extensionConnected=Boolean(extensionInfo.connected);}
-  catch {extensionConnected=false;extensionInfo=null;}
-  if(extensionConnected) {
-   const result=await Promise.all([localRequest('LIST_JOBS'),localRequest('LIST_LIBRARY')]);
-   [jobs,library]=result;
+  let info;
+  try {info=await localRequest('PING');}
+  catch {info=null;}
+  if(extensionInfo?.workspaces?.selected!==info?.workspaces?.selected)resetWorkspaceView();
+  extensionInfo=info;extensionConnected=Boolean(info?.connected);
+  if(extensionConnected&&supportsWorkspaces(info)) {
+   [jobs,library]=await Promise.all([localRequest('LIST_JOBS'),localRequest('LIST_LIBRARY')]);
   } else {jobs=[];library=[];}
-  updateStats(); renderJobs(); if(view==='library')renderLibrary(); if(modalMode==='job'&&selectedJob) await showJob(selectedJob,false);
+  updateStats();renderWorkspaces();renderJobs();if(view==='library')renderLibrary();
+  if(modalMode==='job'&&selectedJob) await showJob(selectedJob,false);
  }
- catch(error) {if(user) toast(error.message,true);} finally {refreshing=false;}
+ catch(error) {toast(error.message,true);} finally {refreshing=false;}
 }
 function openModal(title,html,mode) {VaultGallery.clear();modalRevision++;modalMode=mode; if(mode!=='item'){itemReturn=null;itemSequence=null;} $('#modal-title').textContent=title; $('#modal-content').innerHTML=html; if(!$('#modal').open) $('#modal').showModal(); $('#modal').scrollTop=0;}
 function taskItem(item) {
@@ -211,12 +230,11 @@ async function downloadJob(id,button) {
  try {await localRequest('SHOW_JOB_FILES',{id});toast('已在浏览器下载列表中定位本机文件');}
  catch(e) {toast(e.message,true);} finally {button.disabled=false;button.textContent=old;}
 }
-async function loadMembers() {try {const members=await api('/users');$('#member-list').innerHTML=members.map(m=>`<div class="member-row"><span>${esc(m.username)}</span><span class="badge">${m.role==='admin'?'管理员':'成员'}</span></div>`).join('');}catch(e){toast(e.message,true);}}
 
 async function startLogin() {
- try {const info=await localRequest('PING');if(!supportsZip(info))throw new Error('extension upgrade required');await localRequest('OPEN_DOUYIN');toast('已打开本机抖音。登录后回到拾映开始采集。');}
+ try {const info=await localRequest('PING');if(!supportsZip(info)||!supportsWorkspaces(info))throw new Error('extension upgrade required');extensionInfo=info;await localRequest('OPEN_DOUYIN');toast('已打开本机抖音。登录后回到拾映开始采集。');}
  catch {
-  openModal('安装或更新拾映浏览器扩展',`<ol class="install-steps"><li><a href="/extension.zip" download>下载最新版浏览器扩展</a>并解压。已安装的用户请将文件覆盖到当前加载的扩展文件夹。</li><li>打开 <code>chrome://extensions</code>（Edge 使用 <code>edge://extensions</code>），已安装的用户点击拾映的「重新加载」；首次安装则开启「开发者模式」，选择「加载已解压的扩展程序」。</li><li>回到此页，点击浏览器工具栏的拾映扩展图标，按需授权当前拾映站点、抖音网页和下载权限，再刷新此页。页面应显示版本号及 ZIP 功能。</li><li>用同一个浏览器打开抖音并登录。之后采集任务和文件都会保存在本机。</li></ol><p class="help-text">扩展不读取 Cookie、不上传抖音登录信息或媒体文件。服务器只处理拾映账号和成员管理。</p>`,'install');
+  openModal('安装或更新拾映浏览器扩展',`<ol class="install-steps"><li><a href="/extension.zip" download>下载最新版浏览器扩展</a>并解压。已安装的用户请将文件覆盖到当前加载的扩展文件夹。</li><li>打开 <code>chrome://extensions</code>（Edge 使用 <code>edge://extensions</code>），已安装的用户点击拾映的「重新加载」；首次安装则开启「开发者模式」，选择「加载已解压的扩展程序」。</li><li>回到此页，点击浏览器工具栏的拾映扩展图标，按需授权当前拾映站点、抖音网页和下载权限，再刷新此页。页面应显示 v1.2.0 或更新版本。</li><li>用同一个浏览器打开抖音并登录。之后采集任务和文件都会保存在本机。</li></ol><p class="help-text">扩展不读取 Cookie、不上传抖音登录信息或媒体文件。拾映无需账号，服务器只提供网页和扩展下载；任务记录保存在此浏览器。更新扩展请覆盖原目录并重新加载，不要卸载。</p>`,'install');
  }
 }
 
@@ -235,10 +253,8 @@ document.addEventListener('click',async e=>{
   await refresh();toast(act==='retry'?'已加入重试队列':act==='cancel'?'已请求取消任务':'任务已删除');
  }catch(err){toast(err.message,true);}
 });
-$('#login-form').addEventListener('submit',async e=>{e.preventDefault();const b=$('button',e.target);b.disabled=true;$('#login-error').textContent='';try{await api('/login','POST',Object.fromEntries(new FormData(e.target)));e.target.reset();user=await api('/me');showApp();await refresh();}catch(err){$('#login-error').textContent=err.message;}finally{b.disabled=false;}});
 $('#collect-form').addEventListener('submit',async e=>{e.preventDefault();const button=$('#collect-button');button.disabled=true;$('#collect-error').textContent='';const f=new FormData(e.target);const data={source:f.get('source'),limit:Number(f.get('limit'))};for(const k of ['video','audio','images','articles','skip_saved'])data[k]=f.has(k);try{await api('/jobs','POST',data);toast('采集任务已加入队列');await refresh();}catch(err){$('#collect-error').textContent=err.message;}finally{button.disabled=false;}});
 $('#select-all').addEventListener('click',()=>{$$('#collect-form .format-options input[type="checkbox"]').forEach(i=>i.checked=true);});
-$('#logout').addEventListener('click',async()=>{try{await api('/logout','POST');showAuth();}catch(e){toast(e.message,true);}});
 $('#connection-shortcut').addEventListener('click',()=>setView('settings'));
 $('#library-search').addEventListener('input',renderLibrary);
 $('#open-login').addEventListener('click',startLogin);
@@ -246,7 +262,19 @@ $('#modal-close').addEventListener('click',()=>$('#modal').close());
 $('#modal').addEventListener('keydown',contentKeydown);
 $('#modal').addEventListener('cancel',event=>{if(modalMode==='item'&&itemReturn){event.preventDefault();returnToTask();}});
 $('#modal').addEventListener('close',()=>{VaultGallery.clear();modalRevision++;modalMode='';selectedJob=null;taskItems=[];itemReturn=null;itemSequence=null;$('#modal-content').innerHTML='';});
-$('#password-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/password','POST',Object.fromEntries(new FormData(e.target)));e.target.reset();showAuth();toast('密码已更新，请重新登录');}catch(err){toast(err.message,true);}});
-$('#member-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/users','POST',Object.fromEntries(new FormData(e.target)));e.target.reset();await loadMembers();toast('成员账号已创建');}catch(err){toast(err.message,true);}});
+$('#workspace-select').addEventListener('change',async event=>{
+ const id=event.target.value;
+ if(refreshing){renderWorkspaces();toast('正在刷新记录，请稍后切换');return;}
+ switchingWorkspace=true;event.target.disabled=true;
+ try {
+  const state=await localRequest('SELECT_WORKSPACE',{id});
+  extensionInfo.workspaces=state;resetWorkspaceView();toast('已切换本机空间');
+ } catch(error) {toast(error.message,true);}
+ finally {switchingWorkspace=false;renderWorkspaces();await refresh();}
+});
 setInterval(()=>refresh(),3500);
-(async()=>{try{user=await api('/me');showApp();await refresh();}catch{showAuth();}})();
+(async()=>{
+ try {const config=await api('/config');$('#limit').max=config.max_items;$('#limit').value=Math.min(Number($('#limit').value),config.max_items);}
+ catch(error){toast(error.message,true);}
+ await refresh();
+})();
