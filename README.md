@@ -4,6 +4,14 @@
 
 **部署交给 Hermes 时，先让它阅读 [HERMES.md](HERMES.md)。** 本目录是 `shiying-vault` 仓库根目录。站点使用 `shiying` 子域名，例如 `https://shiying.example.com`。部署时将 `example.com` 替换为自己的域名。
 
+## 不用网站的独立扩展
+
+[拾映直采 · 独立版](standalone-extension/README.md) 位于 `standalone-extension/`，直接在扩展弹窗中输入抖音链接、登录和下载，无需部署网站或创建拾映账号。它有独立的名称、任务数据和下载目录，可与原 `browser-extension/` 同时保留。
+
+安装时在 Chrome / Edge 扩展管理页加载 `standalone-extension/` 文件夹。默认获取 1 个作品，每篇内容保存为一个本机 ZIP。该版本的 20 项自动化检查已通过，真实安装与平台下载验收仍需完成，见 [独立版验证记录](standalone-extension/VALIDATION.md)。
+
+独立版安装包由 `python3 standalone-extension/scripts/package_extension.py` 单独生成，不包含在原服务端源码发行包中。
+
 ## 工作方式与功能
 
 拾映网页部署在服务器，账号登录与成员管理仍由服务器处理。采集任务则通过用户安装的 Chrome / Edge 扩展交给当前浏览器：抖音页面使用这个浏览器已有的登录状态，媒体文件下载到本机「下载」目录，任务索引保存在扩展的 IndexedDB 中。抖音链接、页面响应、媒体文件和抖音登录凭据不会发给拾映服务器。
