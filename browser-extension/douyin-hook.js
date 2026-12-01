@@ -26,7 +26,8 @@
   window.fetch = function(input, init) {
     const requestUrl = typeof input === 'string' ? input : input?.url || '';
     const promise = nativeFetch.apply(this, arguments);
-    promise.then(response => emit(requestUrl || response.url, response));
+    // Handle failures on our observer branch; keep the original request result for the page.
+    promise.then(response => emit(requestUrl || response.url, response)).catch(() => {});
     return promise;
   };
   const nativeOpen = XMLHttpRequest.prototype.open;

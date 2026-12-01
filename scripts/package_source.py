@@ -24,7 +24,7 @@ SOURCE_FILES = (
     'app/static/vendor/MARKDOWN-IT-LICENSE',
     'app/static/vendor/THIRD-PARTY-NOTICES.txt',
     'tests/test_vault.py', 'tests/test_content.cjs', 'tests/test_login_poll.cjs', 'tests/test_extension_zip.cjs',
-    'tests/browser_login_smoke.py', 'tests/test_release.py', 'tests/test_app_entrypoint.py',
+    'tests/browser_login_smoke.py', 'tests/test_release.py', 'tests/test_app_entrypoint.py', 'tests/test_douyin_hook.cjs',
     'scripts/setup_env.py', 'scripts/doctor.py', 'scripts/package_source.py',
     'scripts/check_release.py', 'scripts/audit_dependencies.py',
     'deploy/PLAYWRIGHT-LICENSE', 'deploy/seccomp_profile.json',
